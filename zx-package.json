@@ -1,0 +1,21 @@
+{
+  "format": 1,
+  "name": "ziran/server",
+  "description": "Generic Tao server module for portable ZX applications.",
+  "entries": {
+    "server": {
+      "source": "server.ts",
+      "kind": "library"
+    }
+  },
+  "dependencies": {
+    "ziran/host": "3e9b517b8be891b3f826fff16d326dacadeadf27",
+    "ziran/bytes": "a072fd0c1bc0d0123d13a021e7ed938ffb4d803f"
+  },
+  "hosts": {
+    "service": "service.json",
+    "include": [
+      "server.c"
+    ]
+  }
+}

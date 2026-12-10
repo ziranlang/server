@@ -1,0 +1,4 @@
+{
+  "prepare": "zx_server_prepare",
+  "native": {"sources": ["server.c"]}
+}
