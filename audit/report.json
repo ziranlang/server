@@ -1,0 +1,94 @@
+{
+  "format": 1,
+  "module": "ziran/server",
+  "audit_kind": "source-review",
+  "reviewer": "Codex-assisted internal review",
+  "reviewed_at": "2026-12-10",
+  "source_commit": "5ea578e89a6c5af01f986ba8bd662eab96c5013c",
+  "source_files": {
+    "server.c": "b3224500ec6d2d21e193dd6ed448c20b675ebc0532d66053c1f1b440b6bbbfae",
+    "server.ts": "bdcde0b1b8b9adb8889bebc2b7ac97275f1a1a9bfba033fcebff2129ecf6031c",
+    "service.json": "15ed91a85c10fa04c3bd4c2fed7a20e5ba5bd35091f92af49a0c8d1fe24d7839",
+    "zx-package.json": "526770b331ba059f056378e2108e1904072f7c707f1a75df0b45f0c7c10dd422"
+  },
+  "status": "reviewed-with-findings",
+  "findings": [
+    {
+      "id": "SERVER-1",
+      "severity": "low",
+      "status": "accepted",
+      "title": "SHA-1 is implemented and used for the WebSocket accept key",
+      "files": [
+        "server.c"
+      ],
+      "evidence": "RFC 6455 defines Sec-WebSocket-Accept as base64(SHA1(key + magic GUID)). server.c carries a fixed-size single-block SHA-1 (server_sha1) used only by server_accept for that computation. It is a protocol identifier, not a security primitive: the accept key proves the peer spoke this handshake, it authenticates nothing and protects nothing.",
+      "recommendation": "Keep; mandated by RFC 6455 and unsuitable for replacement without breaking interop. Never reuse server_sha1 for anything else."
+    },
+    {
+      "id": "SERVER-2",
+      "severity": "low",
+      "status": "accepted",
+      "title": "A complete header block is accepted up to the input cap, not SERVER_HEADER_MAX",
+      "files": [
+        "server.c"
+      ],
+      "evidence": "server_parse_request enforces SERVER_HEADER_MAX (32 KiB) only while the CRLFCRLF terminator is missing; once the terminator is found the whole block up to the ~8.4 MiB read cap is parsed. Per-field caps (32 headers, 128-byte names, 8 KiB values, 16-byte methods, 2 KiB paths, printable-ASCII validation) still bound the parse, so a large header block costs transient buffer memory only.",
+      "recommendation": "Accepted for this module's embedded listener role; revisit only if a guest exposes the server to untrusted high-volume clients."
+    },
+    {
+      "id": "SERVER-3",
+      "severity": "low",
+      "status": "accepted",
+      "title": "Content-Length parsing ignores trailing garbage and plus signs",
+      "files": [
+        "server.c"
+      ],
+      "evidence": "server_parse_request reads Content-Length with strtol, which accepts leading whitespace/sign and stops at the first non-digit, so '10abc' or '+10' parse as 10. Framing remains consistent because the body is taken as exactly the parsed length from the buffer and leftover bytes stay buffered; no smuggling path exists because the module never proxies and responses always close the connection.",
+      "recommendation": "Accepted; the framing cannot desynchronize because Connection: close is always sent."
+    },
+    {
+      "id": "SERVER-4",
+      "severity": "low",
+      "status": "accepted",
+      "title": "Response header lines longer than the 256-byte scratch line are silently dropped",
+      "files": [
+        "server.c"
+      ],
+      "evidence": "server_respond validates header names (token chars) and values (printable ASCII plus tab) before writing, so CRLF injection into the status line or headers is impossible. When a validated header line exceeds the 256-byte scratch buffer, snprintf truncates, the code detects it and skips the header rather than emitting a mangled line.",
+      "recommendation": "Documented provider behavior: keep header lines short. A future revision could reject oversized headers instead of dropping them."
+    },
+    {
+      "id": "SERVER-5",
+      "severity": "low",
+      "status": "open",
+      "title": "Fixed capacity limits shed load by closing connections",
+      "files": [
+        "server.c"
+      ],
+      "evidence": "The module allows 4 listeners with 16 clients each, 64 events per poll, 8 MiB messages and a 4 MiB outbound queue. Accepts beyond a free slot are closed immediately, oversized frames or queues mark the client dead, and reads stop at the ~8.4 MiB input cap. A remote peer can therefore occupy all slots or force disconnects, but cannot grow memory without bound or block the host: all sockets are non-blocking and every op returns after one poll.",
+      "recommendation": "No standing test suite ships with the module; the 14/14 temporary harness (listen/respond/websocket/fragments/close matrix) was run from /var/tmp and deleted, so keep the harness as permanent regression evidence if the limits ever change."
+    }
+  ],
+  "limitations": [
+    "Review covers this module's maintained source only; tests are supplementary evidence, not audited security source.",
+    "The kernel TCP stack, DNS-free numeric bind (AI_NUMERICHOST) and platform socket behavior were not audited; the module delegates them.",
+    "No side-channel, timing, fuzzing or penetration testing was performed; the owner scoped this audit to source review with safe boundary coverage."
+  ],
+  "references": [
+    {
+      "title": "RFC 6455 (The WebSocket Protocol): handshake, masking, fragmentation, close/status codes",
+      "url": "https://www.rfc-editor.org/rfc/rfc6455",
+      "accessed_at": "2026-12-10"
+    },
+    {
+      "title": "RFC 9110/9112 (HTTP semantics and message format): request target, header field constraints",
+      "url": "https://www.rfc-editor.org/rfc/rfc9112",
+      "accessed_at": "2026-12-10"
+    }
+  ],
+  "quantum": {
+    "classification": "not a cryptographic module; SHA-1 appears only as the RFC 6455 handshake identifier and performs no security function",
+    "algorithms": [],
+    "notes": "The module implements socket lifecycle management, request parsing and response framing; it performs no encryption, no authentication and no key handling. Transport security for accepted WebSocket upgrades (wss termination) is out of scope: listeners bind plain TCP and TLS, if any, must be terminated by a fronting proxy owned by the embedder."
+  }
+}
