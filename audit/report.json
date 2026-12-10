@@ -9,7 +9,7 @@
     "server.c": "b3224500ec6d2d21e193dd6ed448c20b675ebc0532d66053c1f1b440b6bbbfae",
     "server.ts": "ed9c8151dffc0dc6ec97874881d43339a9d38a798fba77d01e47f8d160cb24ad",
     "service.json": "15ed91a85c10fa04c3bd4c2fed7a20e5ba5bd35091f92af49a0c8d1fe24d7839",
-    "zx-package.json": "fb60ed063e1931763ec67315f050c3d30366960feba7952f2f59f1f696af6506"
+    "zx-package.json": "5ba5946dd981acbdaa105849f5e747b39103198578f94f5b441b41b014d123bd"
   },
   "status": "reviewed-with-findings",
   "findings": [
@@ -90,5 +90,16 @@
     "classification": "not a cryptographic module; SHA-1 appears only as the RFC 6455 handshake identifier and performs no security function",
     "algorithms": [],
     "notes": "The module implements socket lifecycle management, request parsing and response framing; it performs no encryption, no authentication and no key handling. Transport security for accepted WebSocket upgrades (wss termination) is out of scope: listeners bind plain TCP and TLS, if any, must be terminated by a fronting proxy owned by the embedder."
-  }
+  },
+  "follow_up_reviews": [
+    {
+      "reviewed_at": "2026-12-10",
+      "reviewer": "Claude-assisted internal review",
+      "source_commit": "f7ccfb56775ec33e7de2d09c3f44c8d268c574d9",
+      "files": [
+        "zx-package.json"
+      ],
+      "scope": "Compared the manifest with the preceding review. The description is the only changed field. All other reviewed source fingerprints matched."
+    }
+  ]
 }
