@@ -1,6 +1,6 @@
 # Server
 
-Non-blocking HTTP and WebSocket server for portable ZX programs on native
+Non-blocking HTTP and WebSocket server on native
 hosts. Import from `ziran/server/server`. The module exposes one native host
 service (`server`) with a non-blocking poll model like the HTTP client: calls
 return immediately, and `poll` drains connection events that arrived since the

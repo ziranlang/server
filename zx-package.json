@@ -1,7 +1,7 @@
 {
   "format": 1,
   "name": "ziran/server",
-  "description": "Generic Tao server module for portable ZX applications.",
+  "description": "Non-blocking HTTP and WebSocket server.",
   "entries": {
     "server": {
       "source": "server.ts",
