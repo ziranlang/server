@@ -1,6 +1,7 @@
 {
   "format": 1,
   "name": "ziran/server",
+  "license": "BSD-3-Clause",
   "description": "Non-blocking HTTP and WebSocket server.",
   "entries": {
     "server": {
@@ -17,5 +18,6 @@
     "include": [
       "server.c"
     ]
-  }
+  },
+  "assets": ["LICENSE"]
 }
