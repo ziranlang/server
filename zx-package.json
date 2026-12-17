@@ -1,5 +1,6 @@
 {
   "format": 1,
+  "imageFormat": "ZX01",
   "name": "ziran/server",
   "license": "BSD-3-Clause",
   "description": "Non-blocking HTTP and WebSocket server.",
@@ -10,8 +11,8 @@
     }
   },
   "dependencies": {
-    "ziran/host": "6df31c46032d38407e44581234b0d97946993532",
-    "ziran/bytes": "dc01e6cc8c3a9432ac8c7681643b097240e977b7"
+    "ziran/host": "4b8ff0335328e3eb10b80df78f8194800eaa1f50",
+    "ziran/bytes": "042efe245f77772e3144b03caa6cc856249d5273"
   },
   "hosts": {
     "service": "service.json",
