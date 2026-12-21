@@ -1,5 +1,5 @@
 #include "../host/services.h"
-#include "zx/json.h"
+#include "../json/host.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -59,10 +59,20 @@ static void server_queue_frame(Client *client, int opcode, const char *data,
 static void server_close_socket(Client *client);
 static int server_utf8_valid(const char *s, size_t length);
 
+/* Replies are raw JSON data. A value with no RFC 8259 form is a defect in
+ * this provider: fail with its name instead of dropping it. */
+static ZxValue server_wire(ZxRuntime *r, ZxValue data) {
+  ZiranJsonHostResult written = ziran_json_host_write(r, data);
+  if (written.error) {
+    zx_error("server JSON data: %s", written.error);
+  }
+  return written.value;
+}
+
 static ZxValue server_error(ZxRuntime *r, const char *error) {
   ZxValue keys[] = {zx_utf8(r, "state"), zx_utf8(r, "error")};
   ZxValue values[] = {zx_utf8(r, "error"), zx_utf8(r, error)};
-  return zx_json_stringify(r, zx_object(r, keys, values, 2));
+  return server_wire(r, zx_object(r, keys, values, 2));
 }
 
 /* RFC 3174 SHA-1 over a single block stream, for websocket accept keys. */
@@ -870,7 +880,7 @@ static ZxValue server_poll(ZxRuntime *r, Server *server, Listener *listener) {
                       zx_array(r, held + REQUESTS, (size_t)requests_count),
                       zx_array(r, held + MESSAGES, (size_t)messages_count),
                       zx_array(r, held + CLOSED, (size_t)closed_count)};
-  ZxValue reply = zx_json_stringify(r, zx_object(r, keys, values, 5));
+  ZxValue reply = server_wire(r, zx_object(r, keys, values, 5));
   r->roots = guard.parent;
   return reply;
 }
@@ -1266,11 +1276,11 @@ static ZxValue call(ZxRuntime *r, void *state, ZxValue request) {
   if (request.type != ZX_STRING || request.heap->length > 8388608) {
     return server_error(r, "request");
   }
-  ZxValue parsed = zx_json_parse(r, request, 1);
-  if (!zx_truth(server_field(r, parsed, "ok"))) {
+  ZiranJsonHostResult parsed = ziran_json_host_read(r, request);
+  if (parsed.error) {
     return server_error(r, "request");
   }
-  ZxValue value = server_field(r, parsed, "value");
+  ZxValue value = parsed.value;
   char *op = server_text(r, server_field(r, value, "op"), 16);
   if (!op) {
     return server_error(r, "request");
