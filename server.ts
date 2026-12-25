@@ -213,15 +213,37 @@ function token(text: string, max: number): boolean {
   return true;
 }
 
+/** Private IPv4 addresses of this device on its active local networks. Wi-Fi and
+ * Ethernet come first. The list is empty when no such network is available. */
+export function lanAddresses(): string[] {
+  const response = transport(JSON.stringify({ op: "lanAddresses" }));
+  const parsed = parseJson(response === undefined ? "" : response);
+  const addresses: string[] = [];
+  if (!parsed.ok || parsed.value === null || typeof parsed.value !== "object") {
+    return addresses;
+  }
+  const items = (parsed.value as { addresses?: unknown }).addresses;
+  if (Array.isArray(items)) {
+    for (let i = 0; i < (items as unknown[]).length; i++) {
+      addresses.push((items as unknown[])[i] as string);
+    }
+  }
+  return addresses;
+}
+
+/** `lanOnly` needs a `host` from `lanAddresses` and accepts only peers on the
+ * same directly connected subnet. */
 export interface Options {
   port: number;
   host?: string;
+  lanOnly?: boolean;
 }
 
 export function listen(options: Options): Result {
   if (
     !options ||
     !integer(options.port, 0, 65535) ||
+    (options.lanOnly !== undefined && typeof options.lanOnly !== "boolean") ||
     (options.host !== undefined &&
       (typeof options.host !== "string" ||
         !options.host.length ||
@@ -236,7 +258,8 @@ export function listen(options: Options): Result {
       return { state: "error", error: "request" };
     }
   }
-  return parse(JSON.stringify({ op: "listen", port: options.port, host }));
+  const lanOnly = options.lanOnly === true;
+  return parse(JSON.stringify({ op: "listen", port: options.port, host, lanOnly }));
 }
 
 export function poll(listener: number): Result {

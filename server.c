@@ -1,13 +1,17 @@
 #include "../host/services.h"
 #include "../json/host.h"
 
+#include <arpa/inet.h>
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <net/if.h>
 #include <netdb.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/types.h>
 #include <unistd.h>
@@ -21,6 +25,7 @@
 #define SERVER_HEADERS_MAX 32
 #define SERVER_EVENTS_MAX 64
 #define SERVER_PATH_MAX 2048
+#define SERVER_REFUSED_MAX 64
 
 /* One connected socket. HTTP clients keep a parsed request until respond;
    accepted websocket clients keep an assembling frame. */
@@ -43,10 +48,18 @@ typedef struct {
   size_t frame_length, frame_capacity;
 } Client;
 
+/* lan holds the bound address of a lanOnly listener, or zero. */
 typedef struct {
   int id, fd;
+  struct in_addr lan;
   Client clients[SERVER_CLIENTS];
 } Listener;
+
+/* One private address on an active local network interface. */
+typedef struct {
+  char name[IFNAMSIZ];
+  struct in_addr address, mask;
+} LanAddress;
 
 typedef struct {
   Listener listeners[SERVER_LISTENERS];
@@ -793,6 +806,147 @@ static void server_push_request(ZxRuntime *r, Client *client, ZxValue requests[]
   requests[(*count)++] = zx_object(r, keys, values, 5);
 }
 
+static int server_private_address(struct in_addr address) {
+  uint32_t value = ntohl(address.s_addr);
+  return value >> 24 == 10 || value >> 20 == 0xac1 || value >> 16 == 0xc0a8;
+}
+
+/* List the private IPv4 addresses that neighbors can reach directly: the
+   interface is up, has a link and resolves neighbors on a shared network.
+   Loopback, tunnels and cellular links do not. getifaddrs needs Android 7, so
+   this asks the socket layer. Returns -1 when the list cannot be read. */
+static int server_lan_list(LanAddress **out) {
+  *out = NULL;
+  int fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+  if (fd < 0) {
+    return -1;
+  }
+  struct ifconf conf;
+  memset(&conf, 0, sizeof conf);
+  if (ioctl(fd, SIOCGIFCONF, &conf) < 0) {
+    close(fd);
+    return -1;
+  }
+  struct ifreq *requests = calloc(1, (size_t)conf.ifc_len + 1);
+  if (!requests) {
+    zx_error("out of memory");
+  }
+  conf.ifc_req = requests;
+  if (ioctl(fd, SIOCGIFCONF, &conf) < 0) {
+    free(requests);
+    close(fd);
+    return -1;
+  }
+  size_t total = (size_t)conf.ifc_len / sizeof *requests;
+  LanAddress *list = calloc(total ? total : 1, sizeof *list);
+  if (!list) {
+    zx_error("out of memory");
+  }
+  const int active = IFF_UP | IFF_RUNNING | IFF_BROADCAST;
+  const int remote = IFF_LOOPBACK | IFF_POINTOPOINT | IFF_NOARP;
+  int count = 0;
+  for (size_t i = 0; i < total; i++) {
+    struct ifreq query = requests[i];
+    struct sockaddr_in address, mask;
+    memcpy(&address, &query.ifr_addr, sizeof address);
+    if (address.sin_family != AF_INET || !server_private_address(address.sin_addr) ||
+        ioctl(fd, SIOCGIFFLAGS, &query) < 0 ||
+        (query.ifr_flags & (active | remote)) != active) {
+      continue;
+    }
+    /* The address selects its own mask when an interface has several. */
+    query = requests[i];
+    if (ioctl(fd, SIOCGIFNETMASK, &query) < 0) {
+      continue;
+    }
+    memcpy(&mask, &query.ifr_netmask, sizeof mask);
+    if (mask.sin_addr.s_addr == INADDR_NONE) {
+      continue;
+    }
+    LanAddress *entry = &list[count++];
+    memcpy(entry->name, requests[i].ifr_name, sizeof entry->name);
+    entry->name[sizeof entry->name - 1] = 0;
+    entry->name[strcspn(entry->name, ":")] = 0;
+    entry->address = address.sin_addr;
+    entry->mask = mask.sin_addr;
+  }
+  free(requests);
+  close(fd);
+  *out = list;
+  return count;
+}
+
+/* Wi-Fi and Ethernet hardware, or a bridge, bond or VLAN that carries it.
+   Android hides the device folders from apps and keeps the kernel names. */
+static int server_lan_hardware(const char *name) {
+  if (!strncmp(name, "wlan", 4) || !strncmp(name, "eth", 3)) {
+    return 1;
+  }
+  char path[sizeof "/sys/class/net///device" + IFNAMSIZ + 256];
+  snprintf(path, sizeof path, "/sys/class/net/%s/device", name);
+  if (!access(path, F_OK)) {
+    return 1;
+  }
+  snprintf(path, sizeof path, "/sys/class/net/%s", name);
+  DIR *folder = opendir(path);
+  int found = 0;
+  for (struct dirent *entry; !found && folder && (entry = readdir(folder));) {
+    if (!strncmp(entry->d_name, "lower_", 6)) {
+      snprintf(path, sizeof path, "/sys/class/net/%s/%s/device", name, entry->d_name);
+      found = !access(path, F_OK);
+    }
+  }
+  if (folder) {
+    closedir(folder);
+  }
+  return found;
+}
+
+static ZxValue server_lan_addresses(ZxRuntime *r) {
+  LanAddress *list;
+  int count = server_lan_list(&list);
+  if (count < 0) {
+    return server_error(r, "network");
+  }
+  static const char head[] = "{\"state\":\"addresses\",\"addresses\":[";
+  char *reply = malloc(sizeof head + (size_t)count * (INET_ADDRSTRLEN + 3) + 2);
+  if (!reply) {
+    zx_error("out of memory");
+  }
+  size_t length = sizeof head - 1;
+  memcpy(reply, head, length);
+  int written = 0;
+  for (int hardware = 1; hardware >= 0; hardware--) {
+    for (int i = 0; i < count; i++) {
+      char text[INET_ADDRSTRLEN];
+      if (server_lan_hardware(list[i].name) == hardware &&
+          inet_ntop(AF_INET, &list[i].address, text, sizeof text)) {
+        length +=
+            (size_t)sprintf(reply + length, "%s\"%s\"", written++ ? "," : "", text);
+      }
+    }
+  }
+  memcpy(reply + length, "]}", 3);
+  free(list);
+  ZxValue result = zx_utf8(r, reply);
+  free(reply);
+  return result;
+}
+
+/* Whether a peer shares the subnet that an active interface gives this address
+   now. A NULL peer only asks for the address itself. */
+static int server_lan_reaches(struct in_addr address, const struct in_addr *peer) {
+  LanAddress *list;
+  int count = server_lan_list(&list), found = 0;
+  for (int i = 0; i < count && !found; i++) {
+    found = list[i].address.s_addr == address.s_addr &&
+            (!peer || (server_private_address(*peer) &&
+                       !((peer->s_addr ^ address.s_addr) & list[i].mask.s_addr)));
+  }
+  free(list);
+  return found;
+}
+
 static ZxValue server_poll(ZxRuntime *r, Server *server, Listener *listener) {
   enum {
     OPENED = 0,
@@ -805,13 +959,27 @@ static ZxValue server_poll(ZxRuntime *r, Server *server, Listener *listener) {
   ZxRoots guard = {r->roots, held, 4 * SERVER_EVENTS_MAX};
   r->roots = &guard;
   int opened_count = 0, requests_count = 0, messages_count = 0, closed_count = 0;
+  int refused_count = 0;
   for (;;) {
-    int fd = accept(listener->fd, NULL, NULL);
+    struct sockaddr_storage peer;
+    socklen_t peer_size = sizeof peer;
+    memset(&peer, 0, sizeof peer);
+    int fd = accept(listener->fd, (struct sockaddr *)&peer, &peer_size);
     if (fd < 0) {
       if (errno == EINTR) {
         continue;
       }
       break;
+    }
+    if (listener->lan.s_addr &&
+        (peer.ss_family != AF_INET ||
+         !server_lan_reaches(listener->lan,
+                             &((struct sockaddr_in *)&peer)->sin_addr))) {
+      close(fd);
+      if (++refused_count == SERVER_REFUSED_MAX) {
+        break;
+      }
+      continue;
     }
     Client *slot = NULL;
     for (int i = 0; i < SERVER_CLIENTS && !slot; i++) {
@@ -911,8 +1079,10 @@ static long server_id(ZxRuntime *r, ZxValue request, const char *name, int *ok) 
 
 static ZxValue server_listen(ZxRuntime *r, Server *server, ZxValue request) {
   ZxValue port_value = server_field(r, request, "port"),
-          host_value = server_field(r, request, "host");
-  if (!server_integer(port_value, 0, 65535)) {
+          host_value = server_field(r, request, "host"),
+          lan_value = server_field(r, request, "lanOnly");
+  if (!server_integer(port_value, 0, 65535) ||
+      (lan_value.type != ZX_VOID && lan_value.type != ZX_BOOLEAN)) {
     return server_error(r, "request");
   }
   char *host = host_value.type == ZX_VOID ? strdup("127.0.0.1")
@@ -920,6 +1090,17 @@ static ZxValue server_listen(ZxRuntime *r, Server *server, ZxValue request) {
   if (!host || !*host) {
     free(host);
     return server_error(r, "request");
+  }
+  struct in_addr lan = {0};
+  if (lan_value.type == ZX_BOOLEAN && lan_value.number) {
+    if (inet_pton(AF_INET, host, &lan) != 1 || !server_private_address(lan)) {
+      free(host);
+      return server_error(r, "request");
+    }
+    if (!server_lan_reaches(lan, NULL)) {
+      free(host);
+      return server_error(r, "network");
+    }
   }
   Listener *slot = NULL;
   for (int i = 0; i < SERVER_LISTENERS && !slot; i++) {
@@ -964,6 +1145,7 @@ static ZxValue server_listen(ZxRuntime *r, Server *server, ZxValue request) {
   fcntl(fd, F_SETFL, flags | O_NONBLOCK);
   memset(slot, 0, sizeof *slot);
   slot->fd = fd;
+  slot->lan = lan;
   slot->id = ++server->next_id;
   for (int i = 0; i < SERVER_CLIENTS; i++) {
     slot->clients[i].fd = -1;
@@ -1288,6 +1470,8 @@ static ZxValue call(ZxRuntime *r, void *state, ZxValue request) {
   ZxValue reply;
   if (!strcmp(op, "listen")) {
     reply = server_listen(r, server, value);
+  } else if (!strcmp(op, "lanAddresses")) {
+    reply = server_lan_addresses(r);
   } else if (!strcmp(op, "poll")) {
     int ok_id;
     long id = server_id(r, value, "id", &ok_id);

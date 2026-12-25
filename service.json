@@ -1,4 +1,5 @@
 {
   "prepare": "zx_server_prepare",
-  "native": {"sources": ["server.c"]}
+  "native": {"sources": ["server.c"]},
+  "android": {"sources": ["server.c"], "permissions": ["android.permission.INTERNET"]}
 }

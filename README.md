@@ -1,7 +1,7 @@
 # Server
 
-Non-blocking HTTP and WebSocket server on native
-hosts. Import from `ziran/server/server`. The module exposes one native host
+Non-blocking HTTP and WebSocket server on Linux
+and Android. Import from `ziran/server/server`. The module exposes one native host
 service (`server`) with a non-blocking poll model like the HTTP client: calls
 return immediately, and `poll` drains connection events that arrived since the
 last call.
@@ -36,11 +36,47 @@ binary frames, and `closeClient` performs the closing handshake. Pings are
 answered automatically. Escape or dropping the listener with `close` releases
 everything.
 
+## Local network
+
+Devices on the same Wi-Fi or Ethernet network can reach a `lanOnly` listener
+without a server in between:
+
+```ts
+import { lanAddresses, listen } from "ziran/server/server";
+
+const host = lanAddresses()[0];
+if (host) {
+  const started = listen({ host, port: 0, lanOnly: true });
+}
+```
+
+`lanAddresses` returns the device's private IPv4 addresses (`10.0.0.0/8`,
+`172.16.0.0/12`, `192.168.0.0/16`) on network interfaces that are active now.
+Wi-Fi and Ethernet come before bridges of containers and virtual machines.
+Loopback, VPN and cellular addresses are left out. The list is empty when there
+is no local network. Read it again after the network changes.
+
+With `lanOnly`, `listen` binds that one address and never a wildcard. `host` is
+required: anything but a private IPv4 address in dotted form is the error
+`request`, and an address that no active interface holds is the error
+`network`. `poll` closes connections from outside the interface's own subnet
+before reading from them. They are not reported and take no client slot. The
+device itself may connect through its own address.
+
+This limits who can connect; it does not identify them. Everyone on the network
+can reach the port, traffic is not encrypted, and two networks that use the
+same private range look alike. Authenticate and encrypt in the application, and
+close the listener when it is no longer needed.
+
+Run `python3 modules/server/lan.test.py` from the SDK checkout to check this in
+private network namespaces.
+
+## Limits
+
 Limits follow the shared HTTP rules: 32 KiB of headers, 1 MiB request and
 response bodies, 8 MiB websocket frames, 32 concurrent clients per listener,
-and 4 listeners per program. The service is available only on native hosts;
-web and Android builds fail explicitly because browsers cannot open listening
-sockets and the Android runtime does not provide this service.
+and 4 listeners per program. The service is available on Linux and Android.
+Web builds fail explicitly because browsers cannot open listening sockets.
 
 Nothing here starts threads or background work: all I/O happens inside the
 non-blocking `poll` call from the guest program's own event loop.
