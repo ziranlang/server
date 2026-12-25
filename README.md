@@ -76,7 +76,9 @@ private network namespaces.
 Limits follow the shared HTTP rules: 32 KiB of headers, 1 MiB request and
 response bodies, 8 MiB websocket frames, 32 concurrent clients per listener,
 and 4 listeners per program. The service is available on Linux and Android.
-Web builds fail explicitly because browsers cannot open listening sockets.
+Browsers cannot open listening sockets and Windows has no provider yet: apps
+still build there, every call returns the error `unavailable`, and
+`lanAddresses` returns an empty list.
 
 Nothing here starts threads or background work: all I/O happens inside the
 non-blocking `poll` call from the guest program's own event loop.

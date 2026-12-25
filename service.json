@@ -1,5 +1,7 @@
 {
   "prepare": "zx_server_prepare",
   "native": {"sources": ["server.c"]},
-  "android": {"sources": ["server.c"], "permissions": ["android.permission.INTERNET"]}
+  "windows": {"sources": ["unavailable.c"]},
+  "android": {"sources": ["server.c"], "permissions": ["android.permission.INTERNET"]},
+  "web": "web.ts"
 }

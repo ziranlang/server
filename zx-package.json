@@ -18,7 +18,9 @@
   "hosts": {
     "service": "service.json",
     "include": [
-      "server.c"
+      "server.c",
+      "unavailable.c",
+      "web.ts"
     ]
   },
   "assets": ["LICENSE"]

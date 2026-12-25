@@ -1,6 +1,6 @@
 import { service } from "ziran";
 import { parseJson } from "ziran";
-import { encodeHex } from "../bytes/hex";
+import { decodeHex, encodeHex } from "../bytes/hex";
 
 export interface Header {
   name: string;
@@ -176,14 +176,10 @@ function parse(request: string): Result {
       }
       if (typeof message.text === "string") {
         messages.push({ clientId: message.clientId as number, text: message.text });
-      } else if (Array.isArray(message.bytes)) {
-        const bytes: number[] = [];
-        for (let j = 0; j < (message.bytes as unknown[]).length; j++) {
-          const byte = (message.bytes as unknown[])[j];
-          if (!integer(byte as number, 0, 255)) {
-            return { state: "error", error: "protocol" };
-          }
-          bytes.push(byte as number);
+      } else if (typeof message.bytes === "string") {
+        const bytes = decodeHex(message.bytes);
+        if (bytes === undefined) {
+          return { state: "error", error: "protocol" };
         }
         messages.push({ clientId: message.clientId as number, bytes });
       } else {
