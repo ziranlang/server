@@ -267,11 +267,11 @@ export function listen(options: Options): Result {
   return parse(JSON.stringify({ op: "listen", port: options.port, host, lanOnly }));
 }
 
-export function poll(listener: number): Result {
-  if (!id(listener)) {
+export function poll(listener: number, waitMs = 0): Result {
+  if (!id(listener) || !integer(waitMs, 0, 60000)) {
     return { state: "error", error: "request" };
   }
-  return parse(JSON.stringify({ op: "poll", id: listener }));
+  return parse(JSON.stringify({ op: "poll", id: listener, waitMs }));
 }
 
 export function accept(listener: number, clientId: number): Result {

@@ -9,6 +9,7 @@
 #include <netdb.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
+#include <poll.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
@@ -948,7 +949,23 @@ static int server_lan_reaches(struct in_addr address, const struct in_addr *peer
   return found;
 }
 
-static ZxValue server_poll(ZxRuntime *r, Server *server, Listener *listener) {
+/* Wait only after draining buffered frames. Watching writable sockets without
+   queued bytes would keep the service awake even on a silent connection. */
+static int server_wait(Listener *listener, int milliseconds) {
+  struct pollfd sockets[1 + SERVER_CLIENTS] = {{listener->fd, POLLIN, 0}};
+  int count = 1;
+  for (int i = 0; i < SERVER_CLIENTS; i++) {
+    Client *client = &listener->clients[i];
+    if (client->fd < 0) continue;
+    sockets[count].fd = client->fd;
+    sockets[count].events = POLLIN;
+    if (client->out_sent < client->out_length) sockets[count].events |= POLLOUT;
+    count++;
+  }
+  return poll(sockets, count, milliseconds);
+}
+
+static ZxValue server_poll(ZxRuntime *r, Server *server, Listener *listener, int milliseconds) {
   enum {
     OPENED = 0,
     REQUESTS = SERVER_EVENTS_MAX,
@@ -961,6 +978,7 @@ static ZxValue server_poll(ZxRuntime *r, Server *server, Listener *listener) {
   r->roots = &guard;
   int opened_count = 0, requests_count = 0, messages_count = 0, closed_count = 0;
   int refused_count = 0;
+drain:
   for (;;) {
     struct sockaddr_storage peer;
     socklen_t peer_size = sizeof peer;
@@ -1048,6 +1066,16 @@ static ZxValue server_poll(ZxRuntime *r, Server *server, Listener *listener) {
       }
       server_client_clear(client);
     }
+  }
+  if (milliseconds && !opened_count && !requests_count && !messages_count &&
+      !closed_count && !refused_count) {
+    int ready = server_wait(listener, milliseconds);
+    if (ready < 0 && errno != EINTR) {
+      r->roots = guard.parent;
+      return server_error(r, "network");
+    }
+    milliseconds = 0;
+    if (ready > 0) goto drain;
   }
   ZxValue keys[] = {zx_utf8(r, "state"), zx_utf8(r, "opened"), zx_utf8(r, "requests"),
                     zx_utf8(r, "messages"), zx_utf8(r, "closed")};
@@ -1528,7 +1556,11 @@ static ZxValue call(ZxRuntime *r, void *state, ZxValue request) {
     int ok_id;
     long id = server_id(r, value, "id", &ok_id);
     Listener *listener = ok_id ? server_listener(server, id) : NULL;
-    reply = listener ? server_poll(r, server, listener) : server_error(r, "unknown");
+    ZxValue wait = server_field(r, value, "waitMs");
+    if (wait.type != ZX_VOID && !server_integer(wait, 0, 60000))
+      reply = server_error(r, "request");
+    else if (!listener) reply = server_error(r, "unknown");
+    else reply = server_poll(r, server, listener, wait.type == ZX_VOID ? 0 : (int)wait.number);
   } else if (!strcmp(op, "accept")) {
     reply = server_accept(r, server, value);
   } else if (!strcmp(op, "respond")) {

@@ -67,7 +67,7 @@ export function main(): void {
     closed = 0,
     running = true;
   while (running) {
-    const events = poll(lan.id);
+    const events = poll(lan.id, given ? 20 : 0);
     if (events.state === "events") {
       opened += events.opened.length;
       closed += events.closed.length;

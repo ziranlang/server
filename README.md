@@ -4,7 +4,9 @@ Non-blocking HTTP and WebSocket server on Linux
 and Android. Import from `ziran/server/server`. The module exposes one native host
 service (`server`) with a non-blocking poll model like the HTTP client: calls
 return immediately, and `poll` drains connection events that arrived since the
-last call.
+last call. A dedicated service can use `poll(listener, waitMs)` to wait up to
+60,000 milliseconds for socket activity when no events are ready. The default
+is zero. A partial read or a queued write can wake the call without a message.
 
 ```ts
 import { listen, poll, respond, accept, send, close } from "ziran/server/server";
