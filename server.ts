@@ -228,11 +228,14 @@ export function lanAddresses(): string[] {
 }
 
 /** `lanOnly` needs a `host` from `lanAddresses` and accepts only peers on the
- * same directly connected subnet. */
+ * same directly connected subnet. `inherited` takes the next socket that a
+ * service manager opened for this program instead of opening one. It needs
+ * `lanOnly` and port 0, and accepts peers on the subnet of any local address. */
 export interface Options {
   port: number;
   host?: string;
   lanOnly?: boolean;
+  inherited?: boolean;
 }
 
 export function listen(options: Options): Result {
@@ -240,6 +243,9 @@ export function listen(options: Options): Result {
     !options ||
     !integer(options.port, 0, 65535) ||
     (options.lanOnly !== undefined && typeof options.lanOnly !== "boolean") ||
+    (options.inherited !== undefined && typeof options.inherited !== "boolean") ||
+    (options.inherited === true &&
+      (options.lanOnly !== true || options.host !== undefined || options.port !== 0)) ||
     (options.host !== undefined &&
       (typeof options.host !== "string" ||
         !options.host.length ||
@@ -255,6 +261,9 @@ export function listen(options: Options): Result {
     }
   }
   const lanOnly = options.lanOnly === true;
+  if (options.inherited === true) {
+    return parse('{"op":"listen","port":0,"lanOnly":true,"inherited":true}');
+  }
   return parse(JSON.stringify({ op: "listen", port: options.port, host, lanOnly }));
 }
 

@@ -48,9 +48,10 @@ typedef struct {
   size_t frame_length, frame_capacity;
 } Client;
 
-/* lan holds the bound address of a lanOnly listener, or zero. */
+/* lan holds the bound address of a lanOnly listener, or zero. An inherited
+   listener can hold every address, so each connection names its own. */
 typedef struct {
-  int id, fd;
+  int id, fd, inherited;
   struct in_addr lan;
   Client clients[SERVER_CLIENTS];
 } Listener;
@@ -63,7 +64,7 @@ typedef struct {
 
 typedef struct {
   Listener listeners[SERVER_LISTENERS];
-  int next_id, next_client;
+  int next_id, next_client, inherited;
 } Server;
 
 static void server_flush_client(Client *client);
@@ -971,10 +972,17 @@ static ZxValue server_poll(ZxRuntime *r, Server *server, Listener *listener) {
       }
       break;
     }
-    if (listener->lan.s_addr &&
+    struct in_addr lan = listener->lan;
+    if (listener->inherited) {
+      struct sockaddr_in own;
+      socklen_t own_size = sizeof own;
+      memset(&own, 0, sizeof own);
+      getsockname(fd, (struct sockaddr *)&own, &own_size);
+      lan = own.sin_addr;
+    }
+    if ((listener->inherited || lan.s_addr) &&
         (peer.ss_family != AF_INET ||
-         !server_lan_reaches(listener->lan,
-                             &((struct sockaddr_in *)&peer)->sin_addr))) {
+         !server_lan_reaches(lan, &((struct sockaddr_in *)&peer)->sin_addr))) {
       close(fd);
       if (++refused_count == SERVER_REFUSED_MAX) {
         break;
@@ -1077,11 +1085,71 @@ static long server_id(ZxRuntime *r, ZxValue request, const char *name, int *ok) 
   return *ok ? (long)value.number : 0;
 }
 
+/* Adds a listening socket to a free slot and answers with its port. */
+static ZxValue server_listening(ZxRuntime *r, Server *server, Listener *slot, int fd,
+                                struct in_addr lan, int inherited) {
+  int flags = fcntl(fd, F_GETFL, 0);
+  fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+  memset(slot, 0, sizeof *slot);
+  slot->fd = fd;
+  slot->lan = lan;
+  slot->inherited = inherited;
+  slot->id = ++server->next_id;
+  for (int i = 0; i < SERVER_CLIENTS; i++) {
+    slot->clients[i].fd = -1;
+  }
+  long bound = 0;
+  struct sockaddr_storage address;
+  socklen_t size = sizeof address;
+  if (getsockname(fd, (struct sockaddr *)&address, &size) == 0) {
+    if (address.ss_family == AF_INET) {
+      bound = ntohs(((struct sockaddr_in *)&address)->sin_port);
+    } else if (address.ss_family == AF_INET6) {
+      bound = ntohs(((struct sockaddr_in6 *)&address)->sin6_port);
+    }
+  }
+  char reply[96];
+  snprintf(reply, sizeof reply, "{\"state\":\"listening\",\"id\":%d,\"port\":%ld}",
+           slot->id, bound);
+  return zx_utf8(r, reply);
+}
+
+/* The next socket of a service manager that starts this program on demand, by
+   the protocol of sd_listen_fds(3), or -1. Each one is handed out once. */
+static int server_inherited(Server *server) {
+  enum { FIRST = 3, MOST = 64 };
+
+  const char *pid = getenv("LISTEN_PID"), *count = getenv("LISTEN_FDS");
+  if (!pid || !count || strtol(pid, NULL, 10) != (long)getpid()) {
+    return -1;
+  }
+  long sockets = strtol(count, NULL, 10);
+  while (server->inherited < sockets && server->inherited < MOST) {
+    int fd = FIRST + server->inherited++, listening = 0;
+    struct sockaddr_storage address;
+    socklen_t size = sizeof listening, address_size = sizeof address;
+    if (getsockopt(fd, SOL_SOCKET, SO_ACCEPTCONN, &listening, &size) == 0 &&
+        listening && getsockname(fd, (struct sockaddr *)&address, &address_size) == 0 &&
+        address.ss_family == AF_INET) {
+      fcntl(fd, F_SETFD, FD_CLOEXEC);
+      return fd;
+    }
+  }
+  return -1;
+}
+
 static ZxValue server_listen(ZxRuntime *r, Server *server, ZxValue request) {
   ZxValue port_value = server_field(r, request, "port"),
           host_value = server_field(r, request, "host"),
-          lan_value = server_field(r, request, "lanOnly");
+          lan_value = server_field(r, request, "lanOnly"),
+          inherited_value = server_field(r, request, "inherited");
+  int inherited = inherited_value.type == ZX_BOOLEAN && inherited_value.number;
+  if (inherited && (lan_value.type != ZX_BOOLEAN || !lan_value.number ||
+                    host_value.type != ZX_VOID)) {
+    return server_error(r, "request");
+  }
   if (!server_integer(port_value, 0, 65535) ||
+      (inherited_value.type != ZX_VOID && inherited_value.type != ZX_BOOLEAN) ||
       (lan_value.type != ZX_VOID && lan_value.type != ZX_BOOLEAN)) {
     return server_error(r, "request");
   }
@@ -1092,7 +1160,7 @@ static ZxValue server_listen(ZxRuntime *r, Server *server, ZxValue request) {
     return server_error(r, "request");
   }
   struct in_addr lan = {0};
-  if (lan_value.type == ZX_BOOLEAN && lan_value.number) {
+  if (!inherited && lan_value.type == ZX_BOOLEAN && lan_value.number) {
     if (inet_pton(AF_INET, host, &lan) != 1 || !server_private_address(lan)) {
       free(host);
       return server_error(r, "request");
@@ -1111,6 +1179,12 @@ static ZxValue server_listen(ZxRuntime *r, Server *server, ZxValue request) {
   if (!slot) {
     free(host);
     return server_error(r, "busy");
+  }
+  if (inherited) {
+    free(host);
+    int fd = server_inherited(server);
+    return fd < 0 ? server_error(r, "unavailable")
+                  : server_listening(r, server, slot, fd, lan, 1);
   }
   char port_text[16];
   snprintf(port_text, sizeof port_text, "%ld", (long)port_value.number);
@@ -1141,29 +1215,7 @@ static ZxValue server_listen(ZxRuntime *r, Server *server, ZxValue request) {
   if (fd < 0) {
     return server_error(r, errno == EADDRINUSE ? "address" : "network");
   }
-  int flags = fcntl(fd, F_GETFL, 0);
-  fcntl(fd, F_SETFL, flags | O_NONBLOCK);
-  memset(slot, 0, sizeof *slot);
-  slot->fd = fd;
-  slot->lan = lan;
-  slot->id = ++server->next_id;
-  for (int i = 0; i < SERVER_CLIENTS; i++) {
-    slot->clients[i].fd = -1;
-  }
-  long bound = (long)port_value.number;
-  struct sockaddr_storage address;
-  socklen_t size = sizeof address;
-  if (getsockname(fd, (struct sockaddr *)&address, &size) == 0) {
-    if (address.ss_family == AF_INET) {
-      bound = ntohs(((struct sockaddr_in *)&address)->sin_port);
-    } else if (address.ss_family == AF_INET6) {
-      bound = ntohs(((struct sockaddr_in6 *)&address)->sin6_port);
-    }
-  }
-  char reply[96];
-  snprintf(reply, sizeof reply, "{\"state\":\"listening\",\"id\":%d,\"port\":%ld}",
-           slot->id, bound);
-  return zx_utf8(r, reply);
+  return server_listening(r, server, slot, fd, lan, 0);
 }
 
 static ZxValue server_accept(ZxRuntime *r, Server *server, ZxValue request) {

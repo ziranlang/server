@@ -1,5 +1,5 @@
 import { print } from "ziran";
-import { sleep } from "../process/process";
+import { argv, sleep } from "../process/process";
 import type { Result } from "./server";
 import { close, lanAddresses, listen, poll, respond } from "./server";
 
@@ -42,7 +42,21 @@ export function main(): void {
   for (const name of ["192.168.77.7", "192.168.60.1", "10.8.0.1", "10.9.0.1"]) {
     refused({ port: 0, host: name, lanOnly: true }, "network");
   }
-  const lan = listen({ port: 0, host, lanOnly: true });
+  refused({ port: 0, inherited: true }, "request");
+  refused({ port: 0, host, lanOnly: true, inherited: true }, "request");
+  refused({ port: 1, lanOnly: true, inherited: true }, "request");
+  const given = argv().includes("--inherited");
+  if (!given) {
+    refused({ port: 0, lanOnly: true, inherited: true }, "unavailable");
+  }
+  const lan = listen(
+    given
+      ? { port: 0, lanOnly: true, inherited: true }
+      : { port: 0, host, lanOnly: true }
+  );
+  if (given) {
+    refused({ port: 0, lanOnly: true, inherited: true }, "unavailable");
+  }
   const local = listen({ port: 0, host: "127.0.0.1", lanOnly: false });
   if (lan.state !== "listening" || local.state !== "listening") {
     throw new Error("listeners start");

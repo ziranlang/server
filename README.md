@@ -68,6 +68,12 @@ can reach the port, traffic is not encrypted, and two networks that use the
 same private range look alike. Authenticate and encrypt in the application, and
 close the listener when it is no longer needed.
 
+A service manager such as systemd can hold the port and start the program only
+when somebody connects. `listen({ port: 0, lanOnly: true, inherited: true })`
+takes over the next socket it passed (`LISTEN_FDS`), or answers the error
+`unavailable`. That socket may belong to every address: `poll` still accepts
+only peers on the subnet of the local address they connected to.
+
 Run `python3 modules/server/lan.test.py` from the SDK checkout to check this in
 private network namespaces.
 

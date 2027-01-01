@@ -118,6 +118,28 @@ try:
     expect((last["addresses"], last["opened"]), (["172.20.0.1"], 2), "after the link went down")
     expect(guest.wait(20), 0, "guest exit")
     print("PASS lanAddresses and lanOnly")
+    # A service manager opened the socket on every address and starts the program on demand.
+    ip("link set wlan0 up")
+    ip("addr del 192.168.50.5/30 dev wlan0")
+    ip("addr add 192.168.50.6/24 dev wlan0")
+    with socket.socket() as opened:
+        opened.bind(("0.0.0.0", 0))
+        opened.listen()
+        port = opened.getsockname()[1]
+        guest = subprocess.Popen(
+            ["sh", "-c", f'exec 3<&{opened.fileno()}; LISTEN_FDS=1 LISTEN_PID=$$ exec "$@"', "sh",
+             ZIRAN, "run", sys.argv[1], "--inherited"],
+            cwd=ROOT, stdout=subprocess.PIPE, text=True, pass_fds=[opened.fileno()])
+        started = json.loads(guest.stdout.readline())
+    expect(started["lan"], port, "the inherited port")
+    expect(near.get("192.168.50.6", port), "answered", "a peer through the first network")
+    expect(far.get("172.20.0.1", port), "answered", "a peer through the second network")
+    expect(far.get("192.168.50.6", port), "b''", "a peer from another subnet, inherited")
+    expect(request("127.0.0.1", port), "b''", "loopback, inherited")
+    expect(request("203.0.113.5", port), "b''", "the public address, inherited")
+    expect(state("/stop")["opened"], 2, "accepted peers, inherited")
+    expect(guest.wait(20), 0, "inherited guest exit")
+    print("PASS inherited listener")
 finally:
     guest.kill()
     near.process.kill()
